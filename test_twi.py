@@ -1538,7 +1538,7 @@ def schedule_twitter_post_via_buffer(
     image_path: str,
     alt_text: Optional[str] = None,
     reply_text: Optional[str] = None,
-    schedule_minutes: int = 120,
+    schedule_minutes: int = 2,
 ) -> None:
     """Post to Twitter + Instagram via Buffer GraphQL API (scheduled N minutes from now)."""
     if os.environ.get("XBOT_LOCAL", "").strip().lower() in ("1", "true", "yes"):
@@ -2222,7 +2222,7 @@ class TestUntitled:
             alt_text=self._buffer_alt_text,
             reply_text=self._buffer_reply_text,
         )
-        print("Post scheduled via Buffer API (~2 hours from now).")
+        print("Post scheduled via Buffer API (~2 minutes).")
 
 
 
