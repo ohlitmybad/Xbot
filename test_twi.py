@@ -1538,8 +1538,9 @@ def schedule_twitter_post_via_buffer(
     image_path: str,
     alt_text: Optional[str] = None,
     reply_text: Optional[str] = None,
+    schedule_minutes: int = 120,
 ) -> None:
-    """Post to Twitter + Instagram via Buffer GraphQL API (scheduled ~2 min from now)."""
+    """Post to Twitter + Instagram via Buffer GraphQL API (scheduled N minutes from now)."""
     if os.environ.get("XBOT_LOCAL", "").strip().lower() in ("1", "true", "yes"):
         raise RuntimeError(
             "XBOT_LOCAL is set — refusing Buffer upload. Use PLOT/run_local.py instead."
@@ -1562,7 +1563,7 @@ def schedule_twitter_post_via_buffer(
         image_asset["image"]["metadata"] = {"altText": alt_text}
     assets = [image_asset]
 
-    due_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=2)).strftime(
+    due_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=schedule_minutes)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
     )
 
@@ -2221,7 +2222,7 @@ class TestUntitled:
             alt_text=self._buffer_alt_text,
             reply_text=self._buffer_reply_text,
         )
-        print("Post scheduled via Buffer API (~2 minutes).")
+        print("Post scheduled via Buffer API (~2 hours from now).")
 
 
 
