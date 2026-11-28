@@ -1980,17 +1980,17 @@ class TestUntitled:
 
         self.driver.get(selected_url)
         time.sleep(1)
+        self.driver.set_window_size(950, 650)
 
         assert DATAMB_EMAIL and DATAMB_PASSWORD, (
             "Set DATAMB_EMAIL and DATAMB_PASSWORD (e.g. GitHub repo secrets)."
         )
-        WebDriverWait(self.driver, 60).until(
-            EC.presence_of_element_located((By.XPATH, "//input[@name='eml']"))
-        ).send_keys(DATAMB_EMAIL)
-
-        self.driver.find_element(By.NAME, "pwd").send_keys(DATAMB_PASSWORD)
-        self.driver.find_element(By.CSS_SELECTOR, ".SFfrm button").click()
-        self.driver.set_window_size(950, 650)
+        # Fresh session shows login; a reused browser is already past it.
+        login_fields = self.driver.find_elements(By.NAME, "eml")
+        if login_fields:
+            login_fields[0].send_keys(DATAMB_EMAIL)
+            self.driver.find_element(By.NAME, "pwd").send_keys(DATAMB_PASSWORD)
+            self.driver.find_element(By.CSS_SELECTOR, ".SFfrm button").click()
 
         WebDriverWait(self.driver, 20).until(
             EC.element_to_be_clickable((By.ID, "select-all-button"))

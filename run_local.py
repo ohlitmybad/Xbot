@@ -1,6 +1,6 @@
-"""Local dry run of the Plot bot: no Buffer, no ImgBB.
+"""Local dry run: no Buffer. Saves tweets + pngs under --out.
 
-    python run_local.py --runs 5 --out local_output/batch
+    python run_local.py --runs 5
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ os.environ.setdefault("DATAMB_EMAIL", "tombolivier@gmail.com")
 os.environ.setdefault("DATAMB_PASSWORD", "mbpassword1")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+os.chdir(_HERE)
 sys.path.insert(0, _HERE)
 
 import test_twi as bot  # noqa: E402
@@ -26,13 +27,11 @@ import test_twi as bot  # noqa: E402
 bot.schedule_twitter_post_via_buffer = lambda *a, **k: None
 
 
-def next_prefix(out_dir: str) -> tuple[int, str]:
+def next_prefix(out_dir: str) -> str:
     n = 1
-    while True:
-        prefix = f"{n:04d}"
-        if not any(Path(out_dir).glob(f"{prefix}_*")):
-            return n, prefix
+    while any(Path(out_dir).glob(f"{n:04d}_*")):
         n += 1
+    return f"{n:04d}"
 
 
 def main() -> None:
@@ -48,17 +47,14 @@ def main() -> None:
     if not os.path.isabs(out_dir):
         out_dir = os.path.join(_HERE, out_dir)
     os.makedirs(out_dir, exist_ok=True)
-    all_tweets_path = os.path.join(out_dir, "all_tweets.txt")
+    all_tweets = os.path.join(out_dir, "all_tweets.txt")
 
-    saved = 0
-    failures = 0
+    saved = failures = 0
     max_fail = max(50, args.runs // 2)
-    target = args.runs
-
     t = bot.TestUntitled()
     t.setup_method(None)
     try:
-        while saved < target and failures < max_fail:
+        while saved < args.runs and failures < max_fail:
             try:
                 ok = False
                 for _ in range(3):
@@ -69,23 +65,18 @@ def main() -> None:
                     t.setup_method(None)
                 if not ok:
                     raise RuntimeError("dot-count gate failed")
-                _, prefix = next_prefix(out_dir)
-                png = os.path.join(out_dir, f"{prefix}_plot.png")
-                shutil.copy2(t._buffer_image_path, png)
-                tweet = t._buffer_post_text
-                alt = t._buffer_alt_text
-                reply = t._buffer_reply_text
-                sel = getattr(t, "_selection", {})
-                tweet_path = os.path.join(out_dir, f"{prefix}_tweet.txt")
-                sel_path = os.path.join(out_dir, f"{prefix}_selection.json")
-                with open(tweet_path, "w", encoding="utf-8") as fh:
+
+                prefix = next_prefix(out_dir)
+                shutil.copy2(t._buffer_image_path, os.path.join(out_dir, f"{prefix}_plot.png"))
+                tweet, alt, reply = t._buffer_post_text, t._buffer_alt_text, t._buffer_reply_text
+                with open(os.path.join(out_dir, f"{prefix}_tweet.txt"), "w", encoding="utf-8") as fh:
                     fh.write(f"{tweet}\n\n--- ALT ---\n{alt}\n\n--- REPLY ---\n{reply}\n")
-                with open(sel_path, "w", encoding="utf-8") as fh:
-                    json.dump(sel, fh, indent=2, ensure_ascii=False)
-                with open(all_tweets_path, "a", encoding="utf-8") as fh:
+                with open(os.path.join(out_dir, f"{prefix}_selection.json"), "w", encoding="utf-8") as fh:
+                    json.dump(getattr(t, "_selection", {}), fh, indent=2, ensure_ascii=False)
+                with open(all_tweets, "a", encoding="utf-8") as fh:
                     fh.write(f"===== {prefix} =====\n{tweet}\n\n")
                 saved += 1
-                print(f"\n[{saved}/{target}] saved {prefix}\n{'-' * 40}\n{tweet}\n{'-' * 40}", flush=True)
+                print(f"\n[{saved}/{args.runs}] saved {prefix}\n{'-' * 40}\n{tweet}\n{'-' * 40}", flush=True)
             except Exception as exc:
                 failures += 1
                 print(f"  run failed ({failures}): {exc}", flush=True)
