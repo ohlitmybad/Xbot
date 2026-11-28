@@ -1051,6 +1051,10 @@
         "Offensive duels won %"
       ],
       [
+        "Dribble success rate %",
+        "Pass completion (to final third) %"
+      ],
+      [
         "xA per 100 passes",
         "xA per 90"
       ],

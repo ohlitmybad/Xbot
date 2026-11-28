@@ -88,14 +88,14 @@ def main() -> None:
             try:
                 clear_bot_downloads()
                 ok = False
-                for _ in range(3):
+                for _ in range(8):
                     if t.run_test_iteration():
                         ok = True
                         break
                     bot._quit_driver(t.driver)
                     t.setup_method(None)
                 if not ok:
-                    raise RuntimeError("dot-count gate failed")
+                    raise RuntimeError("dot-count / 100%-metric gate failed")
                 _, prefix = next_prefix(out_dir)
                 png = os.path.join(out_dir, f"{prefix}_plot.png")
                 shutil.move(str(latest_bot_download()), png)

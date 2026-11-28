@@ -261,6 +261,54 @@ def filter_index_metrics(pool: Sequence[str], position: str, league: str) -> Lis
     return [m for m in pool if m != PERFORMANCE_INDEX]
 
 
+def is_percent_metric(name: str) -> bool:
+    """True for rate metrics like 'Pass completion %' (not 'per 100 touches')."""
+    return bool(name) and str(name).rstrip().endswith("%")
+
+
+def parse_metric_number(text: str) -> Optional[float]:
+    if text is None:
+        return None
+    cleaned = re.sub(r"[^0-9.\-]+", "", str(text).strip())
+    if not cleaned or cleaned in {".", "-", "-."}:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def reaches_100_percent(value: Optional[float]) -> bool:
+    return value is not None and value >= 99.995
+
+
+def plot_has_player_at_100_percent(driver, metric_x: str, metric_y: str) -> bool:
+    """Any plotted point at 100 on a percent axis (_x / _y from bound row data)."""
+    check_x = is_percent_metric(metric_x)
+    check_y = is_percent_metric(metric_y)
+    if not check_x and not check_y:
+        return False
+    return bool(
+        driver.execute_script(
+            """
+            const checkX = !!arguments[0], checkY = !!arguments[1];
+            const circles = document.querySelectorAll(
+                '.dot-layer circle, #scatter-plot circle'
+            );
+            for (const c of circles) {
+                const d = c.__data__;
+                if (!d) continue;
+                if (checkX && Number(d._x) >= 99.995) return true;
+                if (checkY && Number(d._y) >= 99.995) return true;
+            }
+            return false;
+            """,
+            check_x,
+            check_y,
+        )
+    )
+
+
 def _blocked_by_excludes(metric: str, groups: Sequence[Sequence[str]]) -> set:
     out = set()
     for g in groups:
@@ -2065,6 +2113,13 @@ class TestUntitled:
             return False
         if len(dots) > dots_max:
             return False
+        if plot_has_player_at_100_percent(self.driver, selected_metric_x, selected_metric_y):
+            print(
+                f"  reject: player at 100% on % metric "
+                f"({selected_metric_x} / {selected_metric_y})",
+                flush=True,
+            )
+            return False
 
         if is_team:
             screenshot_button = WebDriverWait(self.driver, 10).until(
@@ -2109,11 +2164,13 @@ class TestUntitled:
         tweet_text = tweet_text.replace("PPDA", "Pressing")
         tweet_text = tweet_text.replace("completion %", "%")
         tweet_text = tweet_text.replace("accuracy %", "%")
+        tweet_text = tweet_text.replace("Goals - xG", "Goals minus xG")
+        tweet_text = tweet_text.replace("Assists - xA", "Assists minus xA")
 
         alt_text = (
-            "This is an automated tweet 🤖\n\nLeague and metrics were chosen randomly in the 2025/26 dataset.\n\nCompare and plot more team metrics for free on datamb.football"
+            "This is an automated tweet 🤖\n\nLeague and metrics were chosen randomly in the 2026/27 dataset.\n\nCompare and plot more team metrics for free on datamb.football"
             if is_team
-            else "This is an automated tweet 🤖\n\nPosition, league, age and metrics were chosen randomly in the 2025/26 dataset.\n\nPositions are determined via the player's average heat map.\n\nJoin the free trial for more leagues and tools!"
+            else "This is an automated tweet 🤖\n\nPosition, league, age and metrics were chosen randomly in the 2026/27 dataset.\n\nPositions are determined via the player's average heat map.\n\nJoin the free trial for more leagues and tools!"
         )
         if is_team:
             follow_up_text = "Compare and plot more team metrics ⤵️ datamb.football/teams"
@@ -2140,7 +2197,7 @@ class TestUntitled:
         return True
 
     def test_untitled(self):
-        max_retries = 2
+        max_retries = 8
         retry_count = 0
 
         while retry_count < max_retries:
@@ -2152,7 +2209,10 @@ class TestUntitled:
                 _quit_driver(self.driver)
                 self.setup_method(None)
             else:
-                pytest.fail(f"Failed to find sufficient dots/labels after {max_retries} attempts")
+                pytest.fail(
+                    f"Failed after {max_retries} attempts "
+                    f"(dot-count or 100% on a % metric)"
+                )
 
         schedule_twitter_post_via_buffer(
             None,
