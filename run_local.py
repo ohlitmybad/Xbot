@@ -1,4 +1,4 @@
-"""Local dry run: no Buffer. Saves tweets + pngs under --out.
+"""Local dry run of the Plot bot: no Buffer, no ImgBB.
 
     python run_local.py --runs 5
 """
@@ -27,11 +27,37 @@ import test_twi as bot  # noqa: E402
 bot.schedule_twitter_post_via_buffer = lambda *a, **k: None
 
 
-def next_prefix(out_dir: str) -> str:
+def next_prefix(out_dir: str) -> tuple[int, str]:
     n = 1
-    while any(Path(out_dir).glob(f"{n:04d}_*")):
+    while True:
+        prefix = f"{n:04d}"
+        if not any(Path(out_dir).glob(f"{prefix}_*")):
+            return n, prefix
         n += 1
-    return f"{n:04d}"
+
+
+def clear_bot_downloads() -> None:
+    for p in Path(_HERE).glob("DataMB Screenshot*.png"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    for p in Path(_HERE).glob("*.crdownload"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def latest_bot_download() -> Path:
+    matches = sorted(
+        Path(_HERE).glob("DataMB Screenshot*.png"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not matches:
+        raise FileNotFoundError("No DataMB Screenshot download in PLOT/")
+    return matches[0]
 
 
 def main() -> None:
@@ -47,15 +73,20 @@ def main() -> None:
     if not os.path.isabs(out_dir):
         out_dir = os.path.join(_HERE, out_dir)
     os.makedirs(out_dir, exist_ok=True)
-    all_tweets = os.path.join(out_dir, "all_tweets.txt")
+    all_tweets_path = os.path.join(out_dir, "all_tweets.txt")
 
-    saved = failures = 0
+    saved = 0
+    failures = 0
     max_fail = max(50, args.runs // 2)
+    target = args.runs
+
+    clear_bot_downloads()
     t = bot.TestUntitled()
     t.setup_method(None)
     try:
-        while saved < args.runs and failures < max_fail:
+        while saved < target and failures < max_fail:
             try:
+                clear_bot_downloads()
                 ok = False
                 for _ in range(3):
                     if t.run_test_iteration():
@@ -65,18 +96,22 @@ def main() -> None:
                     t.setup_method(None)
                 if not ok:
                     raise RuntimeError("dot-count gate failed")
-
-                prefix = next_prefix(out_dir)
-                shutil.copy2(t._buffer_image_path, os.path.join(out_dir, f"{prefix}_plot.png"))
-                tweet, alt, reply = t._buffer_post_text, t._buffer_alt_text, t._buffer_reply_text
+                _, prefix = next_prefix(out_dir)
+                png = os.path.join(out_dir, f"{prefix}_plot.png")
+                shutil.move(str(latest_bot_download()), png)
+                clear_bot_downloads()
+                tweet = t._buffer_post_text
+                alt = t._buffer_alt_text
+                reply = t._buffer_reply_text
+                sel = getattr(t, "_selection", {})
                 with open(os.path.join(out_dir, f"{prefix}_tweet.txt"), "w", encoding="utf-8") as fh:
                     fh.write(f"{tweet}\n\n--- ALT ---\n{alt}\n\n--- REPLY ---\n{reply}\n")
                 with open(os.path.join(out_dir, f"{prefix}_selection.json"), "w", encoding="utf-8") as fh:
-                    json.dump(getattr(t, "_selection", {}), fh, indent=2, ensure_ascii=False)
-                with open(all_tweets, "a", encoding="utf-8") as fh:
+                    json.dump(sel, fh, indent=2, ensure_ascii=False)
+                with open(all_tweets_path, "a", encoding="utf-8") as fh:
                     fh.write(f"===== {prefix} =====\n{tweet}\n\n")
                 saved += 1
-                print(f"\n[{saved}/{args.runs}] saved {prefix}\n{'-' * 40}\n{tweet}\n{'-' * 40}", flush=True)
+                print(f"\n[{saved}/{target}] saved {prefix}\n{'-' * 40}\n{tweet}\n{'-' * 40}", flush=True)
             except Exception as exc:
                 failures += 1
                 print(f"  run failed ({failures}): {exc}", flush=True)
@@ -91,6 +126,7 @@ def main() -> None:
             t.teardown_method(None)
         except Exception:
             pass
+        clear_bot_downloads()
 
     print(f"\nDone: {saved} saved, {failures} failed -> {out_dir}", flush=True)
 
