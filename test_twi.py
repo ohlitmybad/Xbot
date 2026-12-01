@@ -1473,12 +1473,42 @@ def _resolve_channel_ids(api_key: str) -> Dict[str, str]:
     return out
 
 
-def _upload_image_to_host(local_path: str) -> str:
+def _verify_hosted_image_url(url: str, timeout: int = 15) -> None:
+    """Ensure Buffer can fetch the hosted image (ImgBB sometimes returns dead URLs)."""
+    import requests as _requests
+
+    try:
+        resp = _requests.get(url, timeout=timeout, stream=True, allow_redirects=True)
+    except _requests.RequestException as exc:
+        raise RuntimeError(f"hosted image URL not reachable: {exc}") from exc
+
+    content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"hosted image URL returned HTTP {resp.status_code} ({content_type or 'no type'})"
+        )
+    if not content_type.startswith("image/"):
+        raise RuntimeError(
+            f"hosted image URL Content-Type is {content_type!r}, expected image/*"
+        )
+
+    chunk = next(resp.iter_content(64 * 1024), b"")
+    resp.close()
+    if len(chunk) < 100:
+        raise RuntimeError(
+            f"hosted image URL body too small ({len(chunk)} bytes)"
+        )
+
+
+def _upload_image_to_host(local_path: str, max_attempts: int = 3) -> str:
     """Upload a local image to ImgBB and return a stable public HTTPS URL.
 
     Buffer fetches media at publish time, so the host must stay publicly
     reachable. Litterbox/catbox returns 412 and drops scheduled posts.
     Requires IMGBB_API_KEY env var (same host as Content Creator).
+
+    Verifies the returned URL is actually readable before handing it to Buffer;
+    re-uploads on verification failure (PLOT site-export PNGs hit dead ImgBB links).
     """
     import requests as _requests
 
@@ -1493,43 +1523,63 @@ def _upload_image_to_host(local_path: str) -> str:
     with open(abs_path, "rb") as f:
         image_b64 = base64.b64encode(f.read()).decode("ascii")
 
-    resp = _requests.post(
-        "https://api.imgbb.com/1/upload",
-        data={"key": api_key, "image": image_b64},
-        timeout=120,
-    )
-    try:
-        payload = resp.json()
-    except ValueError:
-        resp.raise_for_status()
-        raise RuntimeError(
-            f"ImgBB upload failed: unexpected response ({resp.status_code})"
+    last_err: Optional[BaseException] = None
+    for attempt in range(1, max_attempts + 1):
+        resp = _requests.post(
+            "https://api.imgbb.com/1/upload",
+            data={"key": api_key, "image": image_b64},
+            timeout=120,
         )
+        try:
+            payload = resp.json()
+        except ValueError:
+            resp.raise_for_status()
+            raise RuntimeError(
+                f"ImgBB upload failed: unexpected response ({resp.status_code})"
+            )
 
-    if resp.status_code >= 400 or not payload.get("success"):
-        err = (
-            payload.get("error")
-            or payload.get("status_txt")
-            or payload.get("data")
-            or resp.text
+        if resp.status_code >= 400 or not payload.get("success"):
+            err = (
+                payload.get("error")
+                or payload.get("status_txt")
+                or payload.get("data")
+                or resp.text
+            )
+            if isinstance(err, dict):
+                err = err.get("message") or err.get("error") or err
+            raise RuntimeError(f"ImgBB upload failed: {err}")
+
+        data = payload.get("data") or {}
+        url = (
+            (data.get("image") or {}).get("url")
+            or data.get("url")
+            or data.get("display_url")
+            or ""
         )
-        if isinstance(err, dict):
-            err = err.get("message") or err.get("error") or err
-        raise RuntimeError(f"ImgBB upload failed: {err}")
+        url = url.strip()
+        if not url.startswith("http"):
+            raise RuntimeError(
+                f"ImgBB upload failed: no public URL in response ({payload})"
+            )
+        if url.startswith("http://"):
+            url = "https://" + url[len("http://"):]
 
-    data = payload.get("data") or {}
-    url = (
-        (data.get("image") or {}).get("url")
-        or data.get("url")
-        or data.get("display_url")
-        or ""
+        try:
+            _verify_hosted_image_url(url)
+            if attempt > 1:
+                print(f"ImgBB URL verified on attempt {attempt}: {url}")
+            return url
+        except RuntimeError as exc:
+            last_err = exc
+            print(
+                f"ImgBB URL not readable (attempt {attempt}/{max_attempts}): {exc}"
+            )
+            if attempt < max_attempts:
+                time.sleep(2)
+
+    raise RuntimeError(
+        f"ImgBB URL not readable after {max_attempts} uploads: {last_err}"
     )
-    url = url.strip()
-    if not url.startswith("http"):
-        raise RuntimeError(f"ImgBB upload failed: no public URL in response ({payload})")
-    if url.startswith("http://"):
-        url = "https://" + url[len("http://"):]
-    return url
 
 
 def schedule_twitter_post_via_buffer(
