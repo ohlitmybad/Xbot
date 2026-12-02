@@ -400,9 +400,12 @@ def _make_fresh_driver(*, headless: bool = True, window_size: Tuple[int, int] = 
     chrome_options.add_argument("--disable-background-networking")
     chrome_options.add_argument("--disable-extensions")
     chrome_options.add_argument("--force-device-scale-factor=2")
+    if sys.platform.startswith("linux"):
+        chrome_options.add_argument("--no-sandbox")
+        chrome_options.add_argument("--disable-dev-shm-usage")
     if headless:
-        chrome_options.add_argument("--headless")
-        chrome_options.add_argument("--disable-gpu")      
+        chrome_options.add_argument("--headless=new")
+        chrome_options.add_argument("--disable-gpu")
     if download_dir:
         prefs = {
             "download.default_directory": download_dir,
@@ -411,6 +414,9 @@ def _make_fresh_driver(*, headless: bool = True, window_size: Tuple[int, int] = 
             "safebrowsing.enabled": True,
         }
         chrome_options.add_experimental_option("prefs", prefs)
+    chrome_bin = os.environ.get("CHROME_PATH") or os.environ.get("CHROME_BIN")
+    if chrome_bin:
+        chrome_options.binary_location = chrome_bin
     driver = webdriver.Chrome(options=chrome_options)
     driver.set_page_load_timeout(60)
     driver.set_window_size(*window_size)
@@ -2279,4 +2285,4 @@ class TestUntitled:
 
 
 if __name__ == "__main__":
-    pytest.main()
+    raise SystemExit(pytest.main())
