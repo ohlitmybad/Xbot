@@ -1611,13 +1611,14 @@ def schedule_twitter_post_via_buffer(
 
     channels = _resolve_channel_ids(api_key)
 
-    image_url = _upload_image_to_host(image_path)
-    print(f"Image uploaded: {image_url}")
+    def _make_assets(image_url: str) -> List[Dict[str, Any]]:
+        image_asset: Dict[str, Any] = {"image": {"url": image_url}}
+        if alt_text:
+            image_asset["image"]["metadata"] = {"altText": alt_text}
+        return [image_asset]
 
-    image_asset = {"image": {"url": image_url}}
-    if alt_text:
-        image_asset["image"]["metadata"] = {"altText": alt_text}
-    assets = [image_asset]
+    assets = _make_assets(_upload_image_to_host(image_path))
+    print(f"Image uploaded: {assets[0]['image']['url']}")
 
     due_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=schedule_minutes)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
@@ -1632,7 +1633,12 @@ def schedule_twitter_post_via_buffer(
     }
     """
 
-    def _create(channel_id: str, service: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+    def _buffer_image_unreadable(exc: BaseException) -> bool:
+        return "could not be read from its url" in str(exc).lower()
+
+    def _create_once(
+        channel_id: str, service: str, metadata: Optional[Dict[str, Any]] = None
+    ) -> None:
         input_var: Dict[str, Any] = {
             "text": post_text,
             "channelId": channel_id,
@@ -1669,19 +1675,49 @@ def schedule_twitter_post_via_buffer(
         else:
             raise RuntimeError(f"Buffer API ({service}): unexpected response: {result}")
 
-    twitter_meta: Dict[str, Any] = {}
-    if reply_text:
-        twitter_meta["twitter"] = {
-            "thread": [
-                {"text": post_text, "assets": assets},
-                {"text": reply_text, "assets": []},
-            ]
+    def _create(
+        channel_id: str,
+        service: str,
+        metadata_builder: Optional[Any] = None,
+        max_attempts: int = 3,
+    ) -> None:
+        nonlocal assets
+        last_err: Optional[BaseException] = None
+        for attempt in range(1, max_attempts + 1):
+            metadata = metadata_builder(assets) if metadata_builder else None
+            try:
+                _create_once(channel_id, service, metadata)
+                return
+            except RuntimeError as exc:
+                last_err = exc
+                if not _buffer_image_unreadable(exc) or attempt >= max_attempts:
+                    raise
+                print(
+                    f"Buffer could not read image URL ({service}) "
+                    f"(attempt {attempt}/{max_attempts}); re-uploading..."
+                )
+                time.sleep(2)
+                assets = _make_assets(_upload_image_to_host(image_path))
+                print(f"Image re-uploaded: {assets[0]['image']['url']}")
+        raise RuntimeError(f"Buffer API error ({service}): {last_err}")
+
+    def _twitter_meta(current_assets: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not reply_text:
+            return None
+        return {
+            "twitter": {
+                "thread": [
+                    {"text": post_text, "assets": current_assets},
+                    {"text": reply_text, "assets": []},
+                ]
+            }
         }
-    _create(channels["twitter"], "twitter", twitter_meta or None)
+
+    _create(channels["twitter"], "twitter", _twitter_meta)
     _create(
         channels["instagram"],
         "instagram",
-        {"instagram": {"type": "post", "shouldShareToFeed": True}},
+        lambda _assets: {"instagram": {"type": "post", "shouldShareToFeed": True}},
     )
 
 
