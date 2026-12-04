@@ -26,5 +26,4 @@ jobs:
           DATAMB_EMAIL: ${{ secrets.DATAMB_EMAIL }}
           DATAMB_PASSWORD: ${{ secrets.DATAMB_PASSWORD }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
-          IMGBB_API_KEY: ${{ secrets.IMGBB_API_KEY }}
         run: python test_twi.py

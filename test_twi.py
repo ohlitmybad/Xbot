@@ -1476,116 +1476,108 @@ def _resolve_channel_ids(api_key: str) -> Dict[str, str]:
     missing = [s for s in ("twitter", "instagram") if s not in out]
     if missing:
         raise RuntimeError(f"Buffer channel(s) not found: {', '.join(missing)}")
+    out["org_id"] = org_id
     return out
 
 
-def _verify_hosted_image_url(url: str, timeout: int = 15) -> None:
-    """Ensure Buffer can fetch the hosted image (ImgBB sometimes returns dead URLs)."""
-    import requests as _requests
-
-    try:
-        resp = _requests.get(url, timeout=timeout, stream=True, allow_redirects=True)
-    except _requests.RequestException as exc:
-        raise RuntimeError(f"hosted image URL not reachable: {exc}") from exc
-
-    content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    if resp.status_code != 200:
-        raise RuntimeError(
-            f"hosted image URL returned HTTP {resp.status_code} ({content_type or 'no type'})"
-        )
-    if not content_type.startswith("image/"):
-        raise RuntimeError(
-            f"hosted image URL Content-Type is {content_type!r}, expected image/*"
-        )
-
-    chunk = next(resp.iter_content(64 * 1024), b"")
-    resp.close()
-    if len(chunk) < 100:
-        raise RuntimeError(
-            f"hosted image URL body too small ({len(chunk)} bytes)"
-        )
+def _tus_b64(value: str) -> str:
+    return base64.b64encode(value.encode("utf-8")).decode("ascii")
 
 
-def _upload_image_to_host(local_path: str, max_attempts: int = 3) -> str:
-    """Upload a local image to ImgBB and return a stable public HTTPS URL.
+def _upload_image_to_buffer(
+    local_path: str, api_key: str, org_id: str, max_attempts: int = 4
+) -> str:
+    """Upload image bytes straight to Buffer; return a ready asset id.
 
-    Buffer fetches media at publish time, so the host must stay publicly
-    reachable. Litterbox/catbox returns 412 and drops scheduled posts.
-    Requires IMGBB_API_KEY env var (same host as Content Creator).
-
-    Verifies the returned URL is actually readable before handing it to Buffer;
-    re-uploads on verification failure (PLOT site-export PNGs hit dead ImgBB links).
+    Avoids third-party hosts (ImgBB) so scheduled posts no longer die on host
+    maintenance or URL fetch races.
     """
     import requests as _requests
-
-    api_key = os.environ.get("IMGBB_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Set IMGBB_API_KEY env var")
 
     abs_path = os.path.abspath(local_path)
     if not os.path.isfile(abs_path):
         raise FileNotFoundError(f"Image not found: {abs_path}")
-
     with open(abs_path, "rb") as f:
-        image_b64 = base64.b64encode(f.read()).decode("ascii")
+        raw = f.read()
+    if not raw:
+        raise RuntimeError(f"Image file is empty: {abs_path}")
+
+    filename = os.path.basename(abs_path) or "image.png"
+    root, ext = os.path.splitext(filename)
+    if ext.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        filename = f"{root or 'image'}.png"
 
     last_err: Optional[BaseException] = None
     for attempt in range(1, max_attempts + 1):
-        resp = _requests.post(
-            "https://api.imgbb.com/1/upload",
-            data={"key": api_key, "image": image_b64},
-            timeout=120,
-        )
         try:
-            payload = resp.json()
-        except ValueError:
-            resp.raise_for_status()
-            raise RuntimeError(
-                f"ImgBB upload failed: unexpected response ({resp.status_code})"
+            resp = _requests.post(
+                "https://uploads.buffer.com/uploads",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Tus-Resumable": "1.0.0",
+                    "Content-Type": "application/offset+octet-stream",
+                    "Upload-Length": str(len(raw)),
+                    "Upload-Metadata": (
+                        f"filename {_tus_b64(filename)},"
+                        f"organizationId {_tus_b64(org_id)}"
+                    ),
+                },
+                data=raw,
+                timeout=180,
             )
-
-        if resp.status_code >= 400 or not payload.get("success"):
-            err = (
-                payload.get("error")
-                or payload.get("status_txt")
-                or payload.get("data")
-                or resp.text
-            )
-            if isinstance(err, dict):
-                err = err.get("message") or err.get("error") or err
-            raise RuntimeError(f"ImgBB upload failed: {err}")
-
-        data = payload.get("data") or {}
-        url = (
-            (data.get("image") or {}).get("url")
-            or data.get("url")
-            or data.get("display_url")
-            or ""
-        )
-        url = url.strip()
-        if not url.startswith("http"):
-            raise RuntimeError(
-                f"ImgBB upload failed: no public URL in response ({payload})"
-            )
-        if url.startswith("http://"):
-            url = "https://" + url[len("http://"):]
-
-        try:
-            _verify_hosted_image_url(url)
-            if attempt > 1:
-                print(f"ImgBB URL verified on attempt {attempt}: {url}")
-            return url
-        except RuntimeError as exc:
+        except _requests.RequestException as exc:
             last_err = exc
-            print(
-                f"ImgBB URL not readable (attempt {attempt}/{max_attempts}): {exc}"
-            )
+            print(f"Buffer upload network error (attempt {attempt}/{max_attempts}): {exc}")
             if attempt < max_attempts:
-                time.sleep(2)
+                time.sleep(min(2**attempt, 20))
+                continue
+            raise RuntimeError(f"Buffer upload failed: {exc}") from exc
 
-    raise RuntimeError(
-        f"ImgBB URL not readable after {max_attempts} uploads: {last_err}"
-    )
+        if resp.status_code in (200, 201):
+            try:
+                asset = resp.json()
+            except ValueError as exc:
+                last_err = RuntimeError(
+                    f"Buffer upload non-JSON ({resp.status_code}): {resp.text[:200]}"
+                )
+                print(last_err)
+                if attempt < max_attempts:
+                    time.sleep(min(2**attempt, 20))
+                    continue
+                raise last_err from exc
+
+            asset_id = (asset.get("id") or "").strip()
+            status = (asset.get("status") or "").strip().lower()
+            if asset_id and status in ("", "ready", "processing"):
+                if attempt > 1:
+                    print(f"Buffer asset ready on attempt {attempt}: {asset_id}")
+                return asset_id
+            last_err = RuntimeError(f"Buffer upload unexpected asset payload: {asset}")
+        elif resp.status_code == 403:
+            raise RuntimeError(
+                "Buffer upload forbidden (HTTP 403). API key needs assets:write scope."
+            )
+        elif resp.status_code == 429:
+            retry_after = int(resp.headers.get("Retry-After") or "5")
+            last_err = RuntimeError(f"Buffer upload rate-limited (429), wait {retry_after}s")
+            print(last_err)
+            time.sleep(max(retry_after, 2))
+            continue
+        else:
+            last_err = RuntimeError(
+                f"Buffer upload failed HTTP {resp.status_code}: {(resp.text or '')[:300]}"
+            )
+            print(f"{last_err} (attempt {attempt}/{max_attempts})")
+            if resp.status_code >= 500 and attempt < max_attempts:
+                time.sleep(min(2**attempt, 20))
+                continue
+            if 400 <= resp.status_code < 500:
+                raise last_err
+
+        if attempt < max_attempts:
+            time.sleep(min(2**attempt, 20))
+
+    raise RuntimeError(f"Buffer upload failed after {max_attempts} attempts: {last_err}")
 
 
 def schedule_twitter_post_via_buffer(
@@ -1610,15 +1602,16 @@ def schedule_twitter_post_via_buffer(
         raise RuntimeError("Set BUFFER_API_KEY env var")
 
     channels = _resolve_channel_ids(api_key)
+    org_id = channels["org_id"]
 
-    def _make_assets(image_url: str) -> List[Dict[str, Any]]:
-        image_asset: Dict[str, Any] = {"image": {"url": image_url}}
+    def _make_assets(asset_id: str) -> List[Dict[str, Any]]:
+        image_asset: Dict[str, Any] = {"image": {"id": asset_id}}
         if alt_text:
             image_asset["image"]["metadata"] = {"altText": alt_text}
         return [image_asset]
 
-    assets = _make_assets(_upload_image_to_host(image_path))
-    print(f"Image uploaded: {assets[0]['image']['url']}")
+    assets = _make_assets(_upload_image_to_buffer(image_path, api_key, org_id))
+    print(f"Buffer asset uploaded: {assets[0]['image']['id']}")
 
     due_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=schedule_minutes)).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
@@ -1633,8 +1626,17 @@ def schedule_twitter_post_via_buffer(
     }
     """
 
-    def _buffer_image_unreadable(exc: BaseException) -> bool:
-        return "could not be read from its url" in str(exc).lower()
+    def _buffer_asset_retryable(exc: BaseException) -> bool:
+        msg = str(exc).lower()
+        return any(
+            s in msg
+            for s in (
+                "could not be read from its url",
+                "asset not found",
+                "asset is still processing",
+                "asset failed",
+            )
+        )
 
     def _create_once(
         channel_id: str, service: str, metadata: Optional[Dict[str, Any]] = None
@@ -1690,15 +1692,15 @@ def schedule_twitter_post_via_buffer(
                 return
             except RuntimeError as exc:
                 last_err = exc
-                if not _buffer_image_unreadable(exc) or attempt >= max_attempts:
+                if not _buffer_asset_retryable(exc) or attempt >= max_attempts:
                     raise
                 print(
-                    f"Buffer could not read image URL ({service}) "
+                    f"Buffer asset issue ({service}) "
                     f"(attempt {attempt}/{max_attempts}); re-uploading..."
                 )
                 time.sleep(2)
-                assets = _make_assets(_upload_image_to_host(image_path))
-                print(f"Image re-uploaded: {assets[0]['image']['url']}")
+                assets = _make_assets(_upload_image_to_buffer(image_path, api_key, org_id))
+                print(f"Buffer asset re-uploaded: {assets[0]['image']['id']}")
         raise RuntimeError(f"Buffer API error ({service}): {last_err}")
 
     def _twitter_meta(current_assets: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
