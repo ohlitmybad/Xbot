@@ -7498,6 +7498,18 @@
       [
         "Possessions won - lost per 90",
         "Progressive carries per 90"
+      ],
+      [
+        "Assists per 90",
+        "Dribble success rate %"
+      ],
+      [
+        "Ball-carrying frequency",
+        "Forward passes completed per 90"
+      ],
+      [
+        "Defensive duels won per 90",
+        "Short pass completion %"
       ]
     ],
     "venn": [
